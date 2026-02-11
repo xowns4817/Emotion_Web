@@ -1,0 +1,268 @@
+Context
+
+ 사용자의 감정 상태를 설문조사로 파악하고, 멀티 에이전트(LangGraph)가 감정을 분석한 뒤 그에 맞는 콘텐츠(글귀, 영상, 사진)를 추천하는 웹 서비스. Phase 1에서는 로그인 없이 익명 세션 기반
+ 프로토타입을 구현한다.
+
+ 기술 스택 확정
+
+ - Frontend: React 18 + TypeScript + Vite + Tailwind CSS
+ - Service Layer: Spring Boot 3 (Gradle, JDK 21)
+ - Agent: FastAPI + LangGraph + LangChain
+ - LLM: Google Gemini (langchain-google-genai)
+ - DB: PostgreSQL 16 (Docker)
+ - Python 환경: Miniconda
+ - MCP: 외부 MCP 서버 연동 (YouTube, Unsplash 등)
+
+ ---
+ 1. 전체 아키텍처
+
+ [React SPA] ──HTTP──▶ [Spring Boot :8080] ──HTTP──▶ [FastAPI :8000]
+                               │                          │
+                               │ DB CRUD                  │ LangGraph
+                               ▼                          ▼
+                         [PostgreSQL]              [OpenAI GPT-4o]
+                                                        │
+                                                        ▼
+                                                  [외부 MCP 서버]
+                                                  (YouTube, Unsplash)
+
+ 데이터 흐름
+
+ 1. 사용자가 설문 응답 제출 → Spring Boot가 DB에 저장
+ 2. Spring Boot가 FastAPI /analyze 호출 (비동기)
+ 3. FastAPI LangGraph 워크플로우 실행:
+   - emotion_analyzer → 감정 분석 → Spring Boot에 결과 보고
+   - content_searcher → 외부 MCP 서버로 콘텐츠 검색 + DB 검색 → Spring Boot에 결과 보고
+ 4. Spring Boot가 세션 상태를 COMPLETED로 업데이트
+ 5. Frontend가 SSE 또는 폴링으로 결과 수신 → 표시
+
+ ---
+ 2. 프로젝트 디렉토리 구조
+
+ Emotion_Web/
+ ├── docker-compose.yml
+ ├── .gitignore
+ ├── frontend/                        # React + Vite
+ │   ├── package.json
+ │   ├── vite.config.ts
+ │   └── src/
+ │       ├── App.tsx
+ │       ├── api/                     # API 클라이언트
+ │       ├── components/
+ │       │   ├── common/              # Layout, Header, LoadingSpinner
+ │       │   ├── survey/              # SurveyPage, SurveyQuestion, EmotionSlider
+ │       │   └── recommendation/      # RecommendationPage, QuoteCard, VideoCard, PhotoCard
+ │       ├── hooks/                   # useSurvey, useRecommendation
+ │       ├── types/                   # TypeScript 타입 정의
+ │       └── styles/
+ ├── backend/                         # Spring Boot
+ │   ├── build.gradle.kts
+ │   └── src/main/
+ │       ├── java/com/emotionweb/
+ │       │   ├── controller/          # SurveyController, RecommendationController
+ │       │   ├── service/             # SurveyService, AgentOrchestratorClient
+ │       │   ├── entity/              # JPA 엔티티
+ │       │   ├── repository/          # Spring Data JPA
+ │       │   ├── dto/                 # Request/Response DTO
+ │       │   └── config/              # CORS, WebClient
+ │       └── resources/
+ │           ├── application.yml
+ │           └── data/seed-content.sql
+ └── agent/                           # FastAPI + LangGraph
+     ├── environment.yml              # Miniconda 환경
+     ├── .env                         # OPENAI_API_KEY 등
+     └── app/
+         ├── main.py                  # FastAPI 엔트리
+         ├── config.py
+         ├── routers/analysis.py      # POST /analyze
+         ├── schemas/                 # Pydantic 모델
+         ├── graph/
+         │   ├── state.py             # LangGraph 상태 정의
+         │   ├── workflow.py          # 그래프 조립
+         │   └── nodes/
+         │       ├── emotion_analyzer.py
+         │       └── content_searcher.py
+         ├── agents/
+         │   ├── emotion_agent.py     # LLM 감정 분석
+         │   └── content_agent.py     # 콘텐츠 검색/랭킹
+         └── services/
+             ├── spring_client.py     # Spring Boot HTTP 클라이언트
+             ├── llm_service.py       # LangChain OpenAI 래퍼
+             └── mcp_client.py        # 외부 MCP 서버 연동
+
+ ---
+ 3. DB 스키마 (PostgreSQL)
+
+ 핵심 테이블 (Phase 1)
+ ┌────────────────────────┬──────────────────────────────────────────────────────────────┐
+ │         테이블         │                             역할                             │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ survey_session         │ 익명 세션 (UUID, session_token, status, timestamps)          │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ emotion_category       │ 감정 분류 (기쁨, 슬픔, 분노, 불안, 평온, 설렘)               │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ survey_question        │ 설문 문항 (7문항, SCALE/SINGLE_CHOICE/FREE_TEXT)             │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ survey_answer          │ 세션별 응답                                                  │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ emotion_result         │ 감정 분석 결과 (primary_emotion, scores JSON, intensity)     │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ content                │ 콘텐츠 라이브러리 (type: QUOTE/VIDEO/PHOTO, target_emotions) │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ content_recommendation │ 세션별 추천 결과                                             │
+ ├────────────────────────┼──────────────────────────────────────────────────────────────┤
+ │ agent_log              │ 에이전트 실행 로그 (단계별 입출력 기록)                      │
+ └────────────────────────┴──────────────────────────────────────────────────────────────┘
+ Phase 2 추가 (추후)
+
+ - app_user 테이블 + survey_session.user_id FK
+
+ ---
+ 4. API 설계
+
+ Spring Boot (Frontend 대상, :8080)
+ ┌────────┬──────────────────────────────────────┬──────────────────────────────────┐
+ │ Method │               Endpoint               │               설명               │
+ ├────────┼──────────────────────────────────────┼──────────────────────────────────┤
+ │ POST   │ /api/v1/survey/sessions              │ 세션 생성 + 설문 문항 반환       │
+ ├────────┼──────────────────────────────────────┼──────────────────────────────────┤
+ │ POST   │ /api/v1/survey/sessions/{id}/answers │ 응답 제출 → 에이전트 비동기 호출 │
+ ├────────┼──────────────────────────────────────┼──────────────────────────────────┤
+ │ GET    │ /api/v1/survey/sessions/{id}/status  │ 처리 상태 폴링                   │
+ ├────────┼──────────────────────────────────────┼──────────────────────────────────┤
+ │ GET    │ /api/v1/survey/sessions/{id}/results │ 감정 분석 + 추천 결과            │
+ ├────────┼──────────────────────────────────────┼──────────────────────────────────┤
+ │ GET    │ /api/v1/survey/sessions/{id}/stream  │ SSE 실시간 진행 상황             │
+ └────────┴──────────────────────────────────────┴──────────────────────────────────┘
+ Spring Boot (Agent 내부용)
+ ┌────────┬────────────────────────────────────────────────┬─────────────────────────┐
+ │ Method │                    Endpoint                    │          설명           │
+ ├────────┼────────────────────────────────────────────────┼─────────────────────────┤
+ │ POST   │ /api/v1/internal/agent-reports                 │ 에이전트 단계 완료 보고 │
+ ├────────┼────────────────────────────────────────────────┼─────────────────────────┤
+ │ POST   │ /api/v1/internal/sessions/{id}/emotion-result  │ 감정 분석 결과 저장     │
+ ├────────┼────────────────────────────────────────────────┼─────────────────────────┤
+ │ POST   │ /api/v1/internal/sessions/{id}/recommendations │ 추천 결과 저장          │
+ ├────────┼────────────────────────────────────────────────┼─────────────────────────┤
+ │ GET    │ /api/v1/internal/content/search                │ DB 콘텐츠 검색          │
+ └────────┴────────────────────────────────────────────────┴─────────────────────────┘
+ FastAPI (:8000)
+ ┌────────┬─────────────────┬────────────────────────────────────────────────┐
+ │ Method │    Endpoint     │                      설명                      │
+ ├────────┼─────────────────┼────────────────────────────────────────────────┤
+ │ POST   │ /api/v1/analyze │ LangGraph 워크플로우 실행 (Spring Boot가 호출) │
+ └────────┴─────────────────┴────────────────────────────────────────────────┘
+ ---
+ 5. LangGraph 워크플로우
+
+ [START] → [emotion_analyzer] → [content_fetcher] → [content_ranker] → [END]
+
+ - emotion_analyzer: 설문 응답을 GPT-4o로 분석 → 6가지 감정 점수 + 한국어 요약 생성 → Spring Boot에 보고
+ - content_fetcher: 분석된 감정으로 DB 콘텐츠 검색 + 외부 MCP 서버(YouTube/Unsplash)에서 콘텐츠 검색
+ - content_ranker: LLM으로 후보 콘텐츠를 랭킹하고 추천 이유 생성 → Spring Boot에 보고
+
+ 외부 MCP 서버 연동
+
+ - YouTube: 감정 키워드 기반 영상 검색 (힐링 영상, 동기부여 영상 등)
+ - Unsplash: 감정 키워드 기반 사진 검색 (자연, 풍경 등)
+ - MCP 클라이언트를 content_searcher 노드에서 호출하여 외부 콘텐츠를 DB 콘텐츠와 합산
+
+ ---
+ 6. Frontend 컴포넌트 구조
+
+ App
+ ├── HomePage          # 시작 화면, "감정 체크 시작하기" 버튼
+ ├── SurveyPage        # 설문 진행 (단계별 질문)
+ │   ├── SurveyProgress
+ │   ├── SurveyQuestion (SCALE → 슬라이더, CHOICE → 라디오, TEXT → 텍스트)
+ │   └── NavigationButtons
+ ├── ProcessingPage    # 분석 중 로딩 (SSE로 단계별 진행 표시)
+ └── RecommendationPage # 결과 표시
+     ├── EmotionSummary  # 감정 분석 요약 + 점수 시각화
+     ├── QuoteCard[]     # 추천 글귀
+     ├── VideoCard[]     # 추천 영상 (임베드)
+     └── PhotoCard[]     # 추천 사진
+
+ ---
+ 7. 구현 순서
+
+ Step 1: 인프라 세팅
+
+ - git init, .gitignore 생성
+ - docker-compose.yml 작성 (PostgreSQL)
+ - Miniconda 환경 생성 (agent/environment.yml)
+ - JDK 21 설치 (brew install openjdk@21)
+ - Spring Boot 프로젝트 초기화 (Spring Initializr: Web, JPA, PostgreSQL, Validation)
+ - React 프로젝트 초기화 (npm create vite@latest frontend -- --template react-ts)
+ - FastAPI 프로젝트 구조 생성
+
+ Step 2: DB + Spring Boot 핵심
+
+ - PostgreSQL 스키마 생성 (JPA 엔티티 + DDL)
+ - 시드 데이터 (설문 문항 7개 + 콘텐츠 50~100개)
+ - Survey 관련 Controller/Service/Repository
+ - Internal API (에이전트 보고용)
+ - CORS 설정
+
+ Step 3: FastAPI + LangGraph 에이전트
+
+ - FastAPI 앱 + Pydantic 스키마
+ - Spring Boot HTTP 클라이언트 (spring_client.py)
+ - LLM 서비스 (langchain-openai)
+ - emotion_analyzer 노드
+ - content_searcher 노드 (DB 검색 + 외부 MCP 연동)
+ - content_ranker 노드
+ - LangGraph 워크플로우 조립 + /analyze 엔드포인트
+
+ Step 4: Frontend
+
+ - Tailwind, React Router, TanStack Query 설정
+ - 공통 컴포넌트 (Layout, Header)
+ - 설문 페이지 (단계별 질문 UI)
+ - 처리 중 페이지 (로딩 + SSE)
+ - 결과 페이지 (감정 요약 + 콘텐츠 카드)
+ - API 연동
+
+ Step 5: 통합 테스트 및 마무리
+
+ - 전체 플로우 E2E 테스트
+ - 에러 핸들링
+ - 반응형 디자인 점검
+ - SSE 실시간 진행 구현 확인
+
+ ---
+ 8. Miniconda 환경
+
+ # agent/environment.yml
+ name: emotion-web
+ channels:
+   - conda-forge
+   - defaults
+ dependencies:
+   - python=3.12
+   - pip
+   - pip:
+     - fastapi==0.115.*
+     - uvicorn[standard]==0.34.*
+     - pydantic==2.*
+     - httpx==0.28.*
+     - langchain==0.3.*
+     - langchain-openai==0.3.*
+     - langchain-community==0.3.*
+     - langgraph==0.3.*
+     - python-dotenv==1.*
+     - mcp==1.*
+     - pytest==8.*
+     - pytest-asyncio==0.24.*
+
+ 설정 명령:
+ cd agent && conda env create -f environment.yml && conda activate emotion-web
+
+ ---
+ 9. 검증 방법
+
+ 1. DB: docker-compose up -d 후 psql로 테이블/시드 데이터 확인
+ 2. Spring Boot: ./gradlew bootRun 후 curl localhost:8080/api/v1/health
+ 3. FastAPI: uvicorn app.main:app --reload 후 curl localhost:8000/api/v1/health
+ 4. 통합 테스트: 브라우저에서 설문 제출 → 감정 분석 → 콘텐츠 추천 전체 플로우 확인
+ 5. Playwright MCP: 브라우저 자동화로 E2E 플로우 검증 가능

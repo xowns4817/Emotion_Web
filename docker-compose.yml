@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: emotion-web-db
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: emotion_web
+      POSTGRES_USER: emotion
+      POSTGRES_PASSWORD: emotion1234
+    volumes:
+      - ./docker-data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U emotion -d emotion_web"]
+      interval: 5s
+      timeout: 5s
+      retries: 5

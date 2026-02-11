@@ -1,0 +1,42 @@
+# IDE
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Java / Spring Boot
+backend/build/
+backend/.gradle/
+backend/bin/
+backend/out/
+*.class
+*.jar
+*.war
+
+# Node / React
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
+# Python
+agent/__pycache__/
+agent/**/__pycache__/
+agent/.env
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Docker
+docker-data/
+
+# Env
+.env
+*.env.local
+
+# Logs
+*.log
